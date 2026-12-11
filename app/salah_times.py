@@ -55,8 +55,10 @@ PRAYER_EN = {p['key']: p['en'] for p in PRAYERS}
 
 # How many separate reminders one prayer may carry (e.g. 30 / 10 min before +
 # on time). Bounded so a hand-written or POSTed config cannot flood the
-# schedule.
-MAX_REMINDERS = 8
+# schedule — but it must stay above the dashboard's slot count (on time + the
+# 12 preset lead times), otherwise the UI would offer chips whose state the
+# server silently drops on save.
+MAX_REMINDERS = 16
 
 # The speech back-ends `speak()` knows how to drive.
 VOICE_ENGINES = ('spd-say', 'espeak-ng', 'espeak')

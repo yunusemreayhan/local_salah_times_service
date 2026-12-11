@@ -153,8 +153,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {'configured': False, 'config': cfg})
             times = st.today_times(lat, lon, tz)
             next_p = st.next_prayer(lat, lon, tz)
+            # build_schedule starts at *today 00:00*, so by the afternoon most
+            # of its first rows are already past. Drop them before slicing,
+            # otherwise "Upcoming" shows the morning's reminders and hides the
+            # ones still to come.
+            now = datetime.now()
             schedule = []
-            for fire, key, before in st.build_schedule(cfg, hours=48)[:12]:
+            for fire, key, before in st.build_schedule(cfg, hours=48):
+                if fire < now:
+                    continue
                 schedule.append({
                     'fire': fire.strftime('%Y-%m-%dT%H:%M'),
                     'key': key,
@@ -162,6 +169,8 @@ class Handler(BaseHTTPRequestHandler):
                     'minutes_before': before,
                     'message': st._prayer_message(key, before),
                 })
+                if len(schedule) == 12:
+                    break
             return self._json(200, {
                 'configured': True,
                 'date': datetime.now().strftime('%Y-%m-%d'),

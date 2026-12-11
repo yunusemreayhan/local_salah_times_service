@@ -3,7 +3,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const PRESETS = [5, 10, 15, 20, 30, 45, 60];
+const PRESETS = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60];
 const PRAYER_KEYS = ['imsak', 'gunes', 'ogle', 'ikindi', 'aksam', 'yatsi'];
 
 let CFG = null;
@@ -101,19 +101,43 @@ function startCountdown() {
   TARGET = setInterval(tick, 1000);
 }
 
+/* One renderer for every reminder chip, whatever its lead time. Rendering
+ * custom minutes through the same path as the presets is what keeps the
+ * "on" state honest — the old code hardcoded `chip on` for them.
+ * A custom (non-preset) lead time gets a dashed outline so it is visibly not
+ * one of the shared slots; removing it is a CLI job (`set-notify … remove`). */
+function chip(key, when, minutes, item, label) {
+  const on = !!(item && item.on);
+  const title = `${on ? 'remove' : 'add'} ${when === 'ontime' ? 'on-time' : minutes + '-minute'} reminder`;
+  const custom = when === 'before' && !PRESETS.includes(minutes) ? ' custom' : '';
+  return `<button type="button" class="chip${when === 'ontime' ? ' ontime' : ''}${custom}${on ? ' on' : ''}"
+    data-key="${esc(key)}" data-when="${when}" data-min="${minutes}"
+    aria-pressed="${on}" title="${esc(title)}">${esc(label)}</button>`;
+}
+
+/* The *column* set is global: every prayer gets the same chips, in numeric
+ * order — presets plus any lead time configured anywhere. Deriving it per row
+ * (as before) made the table ragged: a custom 25-min reminder appeared only on
+ * the rows that already had it. */
+function leadTimes() {
+  const configured = PRAYER_KEYS.flatMap(key => (NOTIFY[key] || [])
+    .filter(i => i.when === 'before')
+    .map(i => Number(i.minutes)));
+  return [...new Set([...PRESETS, ...configured])]
+    .filter(m => Number.isFinite(m) && m > 0)
+    .sort((a, b) => a - b);
+}
+
 function renderReminders() {
   const body = $('#reminders').querySelector('tbody');
+  const LEADS = leadTimes();
   body.innerHTML = PRAYER_KEYS.map(key => {
     const items = NOTIFY[key] || [];
-    const ontime = items.find(i => i.when === 'ontime' && i.on);
-    const chips = [`<span class="chip ontime ${ontime ? 'on' : ''}" data-key="${key}" data-when="ontime" data-min="0" title="${ontime ? 'remove' : 'add'} on-time reminder">on time</span>`];
-    for (const m of PRESETS) {
+    const ontime = items.find(i => i.when === 'ontime');
+    const chips = [chip(key, 'ontime', 0, ontime, 'on time')];
+    for (const m of LEADS) {
       const it = items.find(i => i.when === 'before' && Number(i.minutes) === m);
-      chips.push(`<span class="chip ${it && it.on ? 'on' : ''}" data-key="${key}" data-when="before" data-min="${m}" title="${it && it.on ? 'remove' : 'add'} ${m}-minute reminder">−${m}</span>`);
-    }
-    const custom = items.filter(i => i.when === 'before' && !PRESETS.includes(Number(i.minutes)));
-    for (const c of custom) {
-      chips.push(`<span class="chip on" data-key="${key}" data-when="before" data-min="${c.minutes}">−${c.minutes}</span>`);
+      chips.push(chip(key, 'before', m, it, `−${m}`));
     }
     return `<tr><td>${esc(key)}</td>
       <td><span class="chips">${chips.slice(0, 1).join('')}</span></td>
