@@ -526,11 +526,50 @@ def _run(cmd, env, timeout=15):
         return False
 
 
-def send_notification(title, body, urgency='normal'):
-    """Show a desktop notification. Tries notify-send, then gdbus."""
+# Last notification id shown per replace_key, so a newer reminder for the same
+# prayer replaces the older popup instead of stacking under it.
+_notif_ids = {}
+
+
+def _notify_replacing(title, body, urgency, replace_key, env):
+    """Show a notification that replaces the previous one with the same key.
+
+    Uses D-Bus Notify directly because notify-send cannot pass replaces_id.
+    Returns False on any failure so the caller can fall back to a plain popup.
+    """
+    import re
+    import subprocess
+    u = {'low': 0, 'normal': 1, 'critical': 2}.get(urgency, 1)
+    replaces = _notif_ids.get(replace_key, 0)
+    try:
+        r = subprocess.run(
+            ['gdbus', 'call', '--session',
+             '--dest', 'org.freedesktop.Notifications',
+             '--object-path', '/org/freedesktop/Notifications',
+             '--method', 'org.freedesktop.Notifications.Notify',
+             'Quran Tools', str(replaces), '', title, body, '[]',
+             "{'urgency': <byte %d>}" % u, '5000'],
+            env=env, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    m = re.search(r'uint32 (\d+)', r.stdout or '')
+    if r.returncode != 0 or not m:
+        return False
+    _notif_ids[replace_key] = int(m.group(1))
+    return True
+
+
+def send_notification(title, body, urgency='normal', replace_key=None):
+    """Show a desktop notification. Tries notify-send, then gdbus.
+
+    With replace_key, the popup replaces the earlier one with that key.
+    """
     env = user_runtime_env()
     urgency_map = {'low': 0, 'normal': 1, 'critical': 2}
     u = urgency_map.get(urgency, 1)
+    if replace_key is not None and _notify_replacing(title, body, urgency,
+                                                     replace_key, env):
+        return True
     if _run(['notify-send', '-u', ['low', 'normal', 'critical'][u],
              '--app-name', 'Quran Tools', title, body], env):
         return True

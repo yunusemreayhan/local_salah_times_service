@@ -97,7 +97,9 @@ def main() -> int:
         for fire, key, before in due_reminders(schedule, now, fired):
             text = salah_times._prayer_message(key, before)
             log(f'[salah-timesd] notify: {text}')
-            salah_times.send_notification('🕌 ' + salah_times.PRAYER_TR[key], text)
+            # one popup per prayer: the 15-min reminder replaces the 20-min one
+            salah_times.send_notification('🕌 ' + salah_times.PRAYER_TR[key], text,
+                                          replace_key=key)
             if cfg.get('voice'):
                 salah_times.speak(text, cfg.get('voice_engine'), cfg.get('voice_lang'),
                             cfg.get('voice_name'))
