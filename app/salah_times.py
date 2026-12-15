@@ -488,6 +488,21 @@ def save_config(cfg, path=None):
 # desktop notification + voice delivery
 # ---------------------------------------------------------------------------
 
+# Reminders (popup and voice) are only given while the Wi-Fi name contains this.
+NOTIFY_WIFI_KEYWORD = 'armut'
+
+
+def on_notify_wifi():
+    """True when the connected Wi-Fi name contains NOTIFY_WIFI_KEYWORD."""
+    import subprocess
+    try:
+        r = subprocess.run(['iwgetid', '-r'], capture_output=True, text=True,
+                           timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return NOTIFY_WIFI_KEYWORD in (r.stdout or '').strip().lower()
+
+
 def user_runtime_env():
     """Environment that reaches this user's D-Bus session and audio server.
 

@@ -95,6 +95,11 @@ def main() -> int:
         # fire due reminders (and drop fired entries older than today)
         fired = {k for k in fired if k[0] >= now.strftime('%Y-%m-%d')}
         for fire, key, before in due_reminders(schedule, now, fired):
+            if not salah_times.on_notify_wifi():
+                # not on the armut Wi-Fi: this reminder is dropped, not delayed
+                log(f'[salah-timesd] not on armut Wi-Fi, skipped: {key} {before}')
+                fired.add(_ident(fire, key, before))
+                continue
             text = salah_times._prayer_message(key, before)
             log(f'[salah-timesd] notify: {text}')
             # one popup per prayer: the 15-min reminder replaces the 20-min one
