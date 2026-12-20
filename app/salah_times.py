@@ -60,8 +60,24 @@ PRAYER_EN = {p['key']: p['en'] for p in PRAYERS}
 # server silently drops on save.
 MAX_REMINDERS = 16
 
-# The speech back-ends `speak()` knows how to drive.
-VOICE_ENGINES = ('spd-say', 'espeak-ng', 'espeak')
+# The speech back-ends `speak()` knows how to drive. 'evren' is the EVREN
+# gateway's voxcpm2 text-to-speech model (see _evren_speak); the rest are local
+# engines, kept as fallback when the gateway/key/network is unavailable.
+VOICE_ENGINES = ('evren', 'spd-say', 'espeak-ng', 'espeak')
+
+# EVREN text-to-speech: OpenAI-compatible POST /v1/audio/speech on the LLM
+# gateway (the same catalog evren_catch_up syncs into opencode), model
+# 'voxcpm2' (task 'tts' in GET /v1/models). The gateway rejects unknown voice
+# names with a 400 listing the supported ones; omitting `voice` sounds
+# identical to 'deniz', the gateway default.
+EVREN_TTS_URL = 'https://evren-llmapi.ssyz.org.tr/v1/audio/speech'
+EVREN_TTS_MODEL = 'voxcpm2'
+EVREN_TTS_VOICES = ('deniz', 'ece', 'emre', 'kaan')
+EVREN_KEYS_ENV = Path.home() / '.config' / 'evren' / 'keys.env'
+# Synthesized sentences are cached on disk (see _evren_cache_path): a prayer
+# reminder repeats its exact wording every day, so each distinct sentence is
+# downloaded from the gateway only once, then played from the cache.
+EVREN_TTS_CACHE_KEEP = 512
 
 # Every spoken reminder starts with this wake-up phrase. An audio sink that has
 # been idle for a while takes ~1-2 s to open, and without the prefix the first
@@ -344,9 +360,9 @@ def default_config():
         'timezone': None,               # IANA name; None = follow the machine
         'method': DEFAULT_METHOD,       # diyanet | mwl | isna | hanafi
         'voice': False,                 # speak the reminders aloud
-        'voice_engine': 'spd-say',      # spd-say | espeak-ng | espeak
+        'voice_engine': 'evren',        # evren | spd-say | espeak-ng | espeak
         'voice_lang': 'tr',             # ISO code handed to the engine
-        'voice_name': '',               # exact synthesis voice ('' = engine default)
+        'voice_name': '',               # exact synthesis voice ('' = engine default; evren: deniz|ece|emre|kaan)
         # One *list* of reminders per prayer — several may fire for the same
         # prayer (30 min before, 10 min before, on time…). An empty list or
         # `on: false` means that reminder is off.
@@ -534,7 +550,7 @@ def user_runtime_env():
 def _run(cmd, env, timeout=15):
     import subprocess
     try:
-        subprocess.run(cmd, env=env, timeout=timeout,
+        subprocess.run(cmd, env=env, timeout=timeout, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except Exception:
@@ -605,12 +621,152 @@ def with_wake_prefix(text):
     return SPEECH_WAKE_PREFIX + text
 
 
-def speak(text, engine='spd-say', lang='tr', voice=None):
-    """Speak `text` aloud via speech-dispatcher or espeak/espeak-ng.
+def _evren_api_key():
+    """EVREN gateway key: $EVREN_TTS_API_KEY / $EVREN_LLM_API_KEY, else
+    ~/.config/evren/keys.env — the same file the evren_catch_up model sync
+    reads, so the systemd daemon (which never sees .bashrc.user) finds it too.
+    Returns None when no key is configured."""
+    for var in ('EVREN_TTS_API_KEY', 'EVREN_LLM_API_KEY'):
+        if os.environ.get(var):
+            return os.environ[var]
+    try:
+        for line in EVREN_KEYS_ENV.read_text(encoding='utf-8').splitlines():
+            line = line.strip()
+            for var in ('EVREN_LLM_API_KEY', 'EVREN_LLM_CIKARIM_API_KEY'):
+                if line.startswith(var + '='):
+                    return line.split('=', 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    return None
 
-    `voice` is an exact synthesis voice: the `spd-say -L` name (e.g.
-    'Turkish+Adam') for spd-say, or the espeak voice name ('turkish',
-    'turkish-mbrola-2'). None/'' keeps the engine's default for `lang`.
+
+def _evren_synthesize_wav(text, voice=None):
+    """POST `text` to EVREN voxcpm2 TTS; WAV bytes, or None on any failure
+    (no key, gateway/quota/network error, non-WAV reply). An unknown or legacy
+    voice name (e.g. an old spd-say 'Turkish+whisper' left in the config) is
+    dropped — the gateway 400s on those — so the gateway default speaks."""
+    import urllib.request
+    key = _evren_api_key()
+    if not key:
+        return None
+    payload = {'model': os.environ.get('EVREN_TTS_MODEL') or EVREN_TTS_MODEL,
+               'input': text, 'response_format': 'wav'}
+    if voice in EVREN_TTS_VOICES:
+        payload['voice'] = voice
+    req = urllib.request.Request(
+        EVREN_TTS_URL, data=json.dumps(payload).encode('utf-8'),
+        headers={'X-API-Key': key, 'Content-Type': 'application/json'},
+        method='POST')
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            body = r.read()
+    except Exception:
+        return None
+    return body if body[:4] == b'RIFF' else None
+
+
+def _play_wav(path, env):
+    """Play a WAV file with the first installed player that succeeds."""
+    import shutil
+    for cmd in (['paplay', path], ['pw-play', path], ['aplay', '-q', path],
+                ['ffplay', '-nodisp', '-autoexit', '-loglevel', 'error', path],
+                ['mpv', '--no-video', path]):
+        if shutil.which(cmd[0], path=env.get('PATH')) and _run(cmd, env, timeout=60):
+            return True
+    return False
+
+
+def _evren_effective_voice(voice):
+    """The voice the gateway will actually use: `voice` itself when it is a
+    supported EVREN voice, else the gateway default ('deniz' — omitting the
+    voice, or passing an unknown one, sounds identical to it)."""
+    return voice if voice in EVREN_TTS_VOICES else 'deniz'
+
+
+def _evren_cache_dir():
+    """Where synthesized sentences are cached: $EVREN_TTS_CACHE_DIR, else
+    $XDG_CACHE_HOME/salah-times/evren-tts, else ~/.cache/salah-times/evren-tts."""
+    override = os.environ.get('EVREN_TTS_CACHE_DIR')
+    if override:
+        return Path(override)
+    base = os.environ.get('XDG_CACHE_HOME')
+    root = Path(base) if base else Path.home() / '.cache'
+    return root / 'salah-times' / 'evren-tts'
+
+
+def _evren_cache_path(text, voice=None):
+    """Cache file for one (model, effective voice, exact text) triple. The
+    effective voice is part of the key, so the same sentence in a different
+    voice is a different entry — but '', an unknown legacy name and 'deniz'
+    all share the default-voice entry."""
+    import hashlib
+    model = os.environ.get('EVREN_TTS_MODEL') or EVREN_TTS_MODEL
+    key = json.dumps([model, _evren_effective_voice(voice), text],
+                     ensure_ascii=False).encode('utf-8')
+    return _evren_cache_dir() / (hashlib.sha256(key).hexdigest() + '.wav')
+
+
+def _is_wav_file(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4) == b'RIFF'
+    except OSError:
+        return False
+
+
+def _evren_cache_store(cache_path, wav):
+    """Write `wav` to cache_path atomically (temp file in the same directory,
+    then os.replace — a racing daemon/CLI writing the same sentence just
+    overwrites identical bytes), then prune the cache to the newest
+    EVREN_TTS_CACHE_KEEP files."""
+    import tempfile
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(cache_path.parent),
+                               suffix='.tmp', prefix='evren-tts-')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(wav)
+        os.replace(tmp, cache_path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+    try:
+        files = sorted(cache_path.parent.glob('*.wav'),
+                       key=lambda p: p.stat().st_mtime)
+        for old in files[:-EVREN_TTS_CACHE_KEEP]:
+            old.unlink()
+    except OSError:
+        pass
+    return True
+
+
+def _evren_speak(text, voice=None):
+    """Speak via EVREN voxcpm2, using the on-disk cache: a sentence that has
+    been synthesized before (same model, voice and exact text) is played from
+    its cached WAV without touching the gateway; only a cache miss downloads.
+    False on any failure so the caller falls back to a local engine."""
+    cache_path = _evren_cache_path(text, voice)
+    if not _is_wav_file(cache_path):
+        wav = _evren_synthesize_wav(text, _evren_effective_voice(voice))
+        if not wav or not _evren_cache_store(cache_path, wav):
+            return False
+    return _play_wav(str(cache_path), user_runtime_env())
+
+
+def speak(text, engine='evren', lang='tr', voice=None):
+    """Speak `text` aloud. Engine 'evren' synthesizes the speech with the
+    EVREN gateway's voxcpm2 model and plays the WAV locally; on any failure
+    (no key, gateway/network error, no player) it falls back to the local
+    engines so a reminder is never silently dropped. The local engines are
+    speech-dispatcher (spd-say) and espeak/espeak-ng.
+
+    `voice` is an exact synthesis voice: an EVREN voice (deniz|ece|emre|kaan)
+    for evren, the `spd-say -L` name (e.g. 'Turkish+Adam') for spd-say, or the
+    espeak voice name ('turkish', 'turkish-mbrola-2'). None/'' keeps the
+    engine's default for `lang` (the gateway default for evren).
 
     The text is always prefixed with SPEECH_WAKE_PREFIX: the audio device
     takes a moment to wake after being idle and would otherwise cut off the
@@ -618,6 +774,8 @@ def speak(text, engine='spd-say', lang='tr', voice=None):
     """
     text = with_wake_prefix(text)
     env = user_runtime_env()
+    if engine == 'evren' and _evren_speak(text, voice):
+        return True
     if engine in ('espeak-ng', 'espeak'):
         exe = 'espeak-ng' if engine == 'espeak-ng' else 'espeak'
         base = [exe, '-v', voice or lang, text]
@@ -640,13 +798,17 @@ def list_voices(engine='spd-say', lang=None):
 
     Parsed from `spd-say -L` (one voice per line: name, language, variant) and
     `espeak --voices`; an engine that is not installed simply yields nothing,
-    which is also how the CLI reports what is available here.
+    which is also how the CLI reports what is available here. For 'evren' the
+    gateway's voxcpm2 voices are returned (deniz is the gateway default).
     """
     import shutil
     import subprocess
     env = user_runtime_env()
     out = []
     want = (engine,) if engine else VOICE_ENGINES
+    if 'evren' in want and (not lang or lang == 'tr'):
+        out += [{'engine': 'evren', 'name': v, 'lang': 'tr', 'label': v}
+                for v in EVREN_TTS_VOICES]
     if 'spd-say' in want and shutil.which('spd-say'):
         try:
             res = subprocess.run(['spd-say', '-L'], env=env, timeout=20,

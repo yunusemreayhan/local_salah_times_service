@@ -11,8 +11,24 @@ Standalone prayer-time (salah / namaz) service for this laptop:
 
 Every piece is **pure stdlib Python** — no venv, no pip, no third-party
 package. The only system dependencies are optional: `spd-say`
-(speech-dispatcher) or `espeak-ng` for spoken reminders, and
+(speech-dispatcher) or `espeak-ng` as local speech fallback, and
 `notify-send`/D-Bus for the popups.
+
+Spoken reminders use the **EVREN gateway's `voxcpm2` text-to-speech model**
+by default (`voice_engine: "evren"`): the text is sent to
+`POST https://evren-llmapi.ssyz.org.tr/v1/audio/speech`, the returned WAV is
+played locally (`paplay`/`pw-play`/`aplay`/`ffplay`). Voices: `deniz`
+(gateway default), `ece`, `emre`, `kaan` — pick one with
+`salah-times set-voice on --engine evren --name ece` or the voice picker in
+the dashboard. The key comes from `$EVREN_LLM_API_KEY` or
+`~/.config/evren/keys.env` (the same file `evren_catch_up` uses; never commit
+it). If the gateway/key/network is unavailable, speech falls back to
+`spd-say`/`espeak-ng` so a reminder is never silently dropped. Synthesized
+sentences are **cached** under `~/.cache/salah-times/evren-tts/` (keyed by
+model + voice + exact text, newest 512 kept): each distinct reminder wording
+is downloaded only once — later days play from the cache, no gateway call. The other
+models in the EVREN catalog (`qwen3-asr-1.7b` etc.) are speech-to-text and
+cannot speak a notification.
 
 ## Extracted from
 
@@ -48,9 +64,9 @@ to `load_config(path)` is never migrated into.
   "timezone": null,
   "method": "diyanet",
   "voice": true,
-  "voice_engine": "spd-say",
+  "voice_engine": "evren",
   "voice_lang": "tr",
-  "voice_name": "Turkish+whisper",
+  "voice_name": "",
   "notify": {
     "imsak":  [{"on": true,  "when": "before", "minutes": 10}],
     "ogle":   [{"on": true,  "when": "ontime", "minutes": 0}],

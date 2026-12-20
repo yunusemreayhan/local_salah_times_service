@@ -177,7 +177,7 @@ async function loadVoices() {
   body.innerHTML = (d.voices || []).length
     ? d.voices.map(v => `<tr><td>${esc(v.engine)}</td><td>${esc(v.lang)}</td>
         <td>${esc(v.name)} <button class="pick" data-name="${esc(v.name)}">use</button></td></tr>`).join('')
-    : '<tr><td colspan="3" class="muted">no voices found (install speech-dispatcher or espeak-ng)</td></tr>';
+    : '<tr><td colspan="3" class="muted">no voices found (install speech-dispatcher or espeak-ng, or use the evren engine)</td></tr>';
 }
 
 /* --------------------------------------------------------------- actions */

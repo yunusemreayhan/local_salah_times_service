@@ -324,7 +324,9 @@ def test_voice():
                                  'voice_lang': 'tr', 'voice_name': 'turkish'})
     check_eq(cfg['voice_engine'], 'espeak-ng', 'a known engine is kept')
     check_eq(salah_times.sanitize_config({'voice_engine': 'say-it'})['voice_engine'],
-             'spd-say', 'an unknown engine falls back to spd-say')
+             'evren', 'an unknown engine falls back to the default (evren)')
+    check_eq(salah_times.sanitize_config({'voice_engine': 'evren'})['voice_engine'],
+             'evren', 'the evren engine is kept')
     # listing must not raise even where an engine is missing
     voices = salah_times.list_voices()
     check(isinstance(voices, list), 'list_voices() returns a list')
